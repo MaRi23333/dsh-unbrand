@@ -106,7 +106,7 @@ async function smoke(directory) {
   assert.deepEqual(manifest.publishConfig, { access: 'public', registry: 'https://registry.npmjs.org/' });
   assert.equal(manifest.repository.url, 'git+https://github.com/MaRi23333/dsh-unbrand.git');
   assert.equal(manifest.engines.node, '>=22.19.0');
-  assert.equal(manifest.engines.dsh, '>=0.2.2-rc.1', 'Keep the minimum host version without pinning later releases');
+  assert.equal(manifest.engines.dsh, undefined, 'Detect host capabilities instead of blocking by DSH version');
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml');
   assert.equal(manifest.dsh.client.platform, 'web');
   const exports = {
@@ -187,8 +187,20 @@ async function smoke(directory) {
     assert.equal(name, 'react');
     return { createElement: (type, props, ...children) => ({ type, props, children }) };
   });
+  assert.ok(client.inject.includes('remote'), 'Client must inject the remote service');
+  assert.ok(!client.inject.includes('remote.models'), 'Client must not require the new model catalog service');
+  assert.ok(!client.inject.includes('remote.session'), 'Client must not require the old session catalog service');
   const disposers = [], slots = new Map();
-  let dictionaries;
+  let dictionaries, catalogCalls = 0;
+  const remote = {
+    models: {
+      catalog: async () => {
+        catalogCalls += 1;
+        return { ok: true, value: { groups: [{ id: 'pack-provider', name: 'Pack Provider', models: [{ id: 'pack-model', name: 'Pack Model' }] }] } };
+      },
+    },
+  };
+  assert.equal(remote.session, undefined);
   client.apply({
     effect(setup) { disposers.push(setup()); },
     locale: {
@@ -199,7 +211,8 @@ async function smoke(directory) {
       get(namespace) { assert.equal(namespace, entry.name); return {}; },
       whileServed(names, setup) { assert.deepEqual([...names], [entry.name]); return setup(); },
     },
-    remote: { session: { modelCatalog: async () => ({ ok: true, value: { groups: [] } }) } },
+    remote,
+    get(name) { return remote[name.slice('remote.'.length)]; },
     slots: {
       inject: (_name, setup) => setup(),
       register(meta, component) {
@@ -216,6 +229,20 @@ async function smoke(directory) {
   assert.equal(icon.type, 'svg');
   assert.equal(icon.props.width, 24);
   assert.equal(slots.get('settings.section').meta.label(), dictionaries.en.title);
+  const catalog = await slots.get('settings.section').meta.inject().loadCatalog();
+  assert.equal(catalogCalls, 1, 'loadCatalog must call ctx.remote.models.catalog()');
+  assert.ok(catalog.ok);
+  assert.deepEqual(catalog.value.groups.map(group => group.id), ['pack-provider']);
+  let legacyCalls = 0;
+  remote.session = { modelCatalog: async () => { legacyCalls += 1; return catalog; } };
+  assert.ok((await slots.get('settings.section').meta.inject().loadCatalog()).ok, 'Prefer the new catalog when both exist');
+  assert.equal(catalogCalls, 2);
+  assert.equal(legacyCalls, 0);
+  delete remote.models;
+  assert.equal(await slots.get('settings.section').meta.inject().loadCatalog(), catalog, 'Use the older session catalog when needed');
+  assert.equal(legacyCalls, 1);
+  delete remote.session;
+  assert.equal(await slots.get('settings.section').meta.inject().loadCatalog(), undefined, 'Allow manual model IDs without either catalog');
   for (const stop of disposers.reverse()) stop();
   assert.equal(slots.size, 0, 'Client unload must remove the section and icon');
 }

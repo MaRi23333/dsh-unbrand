@@ -2,11 +2,11 @@
 
 ## Compatibility and installation
 
-Unbrand 0.1.5 and later accept DSH Desktop `0.2.2-rc.1` or later, including later prereleases. This minimum is an installation requirement, not a list of tested versions. Unrecognized prompt text passes through unchanged. If the required model interface is missing or already owned by another plugin, Unbrand does not take it over. Standalone Web deployments have not been verified.
+Version 0.2.0 was verified offline against DSH Desktop `0.3.0-rc.4`. Settings prefer `remote.models.catalog()` when available and fall back to `remote.session.modelCatalog()` on older hosts. If the catalog is unavailable, you can enter model IDs manually. Users on the older `0.2.2` series may choose 0.1.6 according to their actual host. Unrecognized prompt text passes through unchanged. If the required model interface is missing or already owned by another plugin, Unbrand does not take it over. Standalone Web deployments have not been verified.
 
-These steps install **0.1.6**. If that version is not yet available on npm, use the matching GitHub Release archive.
+These steps install **0.2.0**. If that version is not yet available on npm, use the matching GitHub Release archive.
 
-1. In DSH Desktop, open **Plugins → Add plugin** and enter `dsh-unbrand@0.1.6`. Alternatively, download `dsh-unbrand-0.1.6.tgz` from the [GitHub release](https://github.com/MaRi23333/dsh-unbrand/releases/tag/v0.1.6) and enter its full path without extracting it.
+1. In DSH Desktop, open **Plugins → Add plugin** and enter `dsh-unbrand@0.2.0`. Alternatively, download `dsh-unbrand-0.2.0.tgz` from the [GitHub release](https://github.com/MaRi23333/dsh-unbrand/releases/tag/v0.2.0) and enter its full path without extracting it.
 2. Enable the plugin. If prompted to restart, quit DSH from its application menu and reopen it.
 3. Open **Settings → Unbrand**, select a model, and save. The change applies to the next request.
 
@@ -35,7 +35,7 @@ Code, paths, and other plugins’ paragraphs remain intact. Renamed provenance, 
 
 ## Before you start
 
-- Replaces fixed identity text and designated runtime-location lines. The sandbox notice loses only the product name; permission modes, writable paths and approval instructions are preserved. A leading source heading for the user's global `AGENTS.md` is labeled as user-global; instruction text and project headings stay intact. Unrecognized sources or layouts are left unchanged.
+- Replaces fixed identity text and designated runtime-location lines. The sandbox notice loses only the product name; permission modes, writable paths and approval instructions are preserved. A leading source heading for the user's global `AGENTS.md` is labeled as user-global; instruction text and project headings stay intact. Precisely neutralizes the 0.3 stock Creator preset persona sentence (preserving the model name and user or deployment custom personas) and the two fixed `DSH` phrases in the default CUA system prompt section (`computer-use:dsh-cua`); never replaces `DSH` generically, leaving `computer-use` skill bodies, tools, paths, and code unchanged. Unrecognized sources or layouts are left unchanged.
 - Changes the copy passed to the model adapter, without rewriting stored history. There is no global replacement across user or assistant messages, tool definitions or results, skills, or other plugins' own `system` fields or messages. Plugins that call a model service directly bypass this entry point.
 - Does not change request headers, provider routing, permissions, reasoning settings, or cache identifiers. Equal effective input produces stable rewritten content. Enabling or changing rules changes affected request content; provider cache hits are not guaranteed.
 - Unbrand only changes the host text described above. Conversations, tool results, and other plugins may still mention DSH, so a model may still recognize the application.

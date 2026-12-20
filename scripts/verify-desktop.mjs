@@ -67,6 +67,14 @@ function contained(root, name) {
   assert.ok(relative && !relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative), `Archive path escapes extraction root: ${name}`);
   return destination;
 }
+function archiveFileExists(name) {
+  let node = header;
+  for (const segment of safeSegments(name)) {
+    node = node?.files?.[segment];
+    if (!node) return false;
+  }
+  return !node.files && !node.link;
+}
 function entry(name) {
   let node = header;
   for (const segment of safeSegments(name)) node = node?.files?.[segment];
@@ -119,6 +127,8 @@ for (const name of ['@deepseek-ai/cordis', '@deepseek-ai/dsh-scope', '@deepseek-
 // rc.3 imports this peer at runtime; earlier cores do not contain or need it.
 // Presence is only an extraction choice, never a compatibility verdict.
 if (header.files?.dsh?.files?.node_modules?.files?.['@deepseek-ai']?.files?.['dsh-error']) extractPackage('@deepseek-ai/dsh-error');
+// rc.4 agent instructions import @deepseek-ai/dsh-fs at runtime; earlier archives lack or do not need it.
+if (header.files?.dsh?.files?.node_modules?.files?.['@deepseek-ai']?.files?.['dsh-fs']) extractPackage('@deepseek-ai/dsh-fs');
 // Only legacy prose lacks a public generator. Current prose is generated below
 // against synthetic services, without activating the web app or desktop entry.
 const fixtureSource = readEntry('dsh/node_modules/@deepseek-ai/dsh-harness-dev-context/lib/index.js').toString('utf8');
@@ -159,6 +169,17 @@ assert.ok(runtimeClassSource.endsWith('\n};'), 'Re-audit AgentLoop: class must e
 assert.equal((runtimeClassSource.match(/^\tproject\(sections\) \{$/gm) ?? []).length, 1, 'Re-audit AgentLoop project signature');
 assert.equal((runtimeClassSource.match(/^var /gm) ?? []).length, 1, 'Re-audit AgentLoop class region shape');
 extractPackage('@deepseek-ai/dsh-util-values');
+// Optional rc.4 prompt sources: read only when present so earlier archives still pass.
+const creatorPresetPath = 'dsh/node_modules/@deepseek-ai/dsh-web-app/presets/cordis.patch.yml';
+const creatorPreset = archiveFileExists(creatorPresetPath) ? readEntry(creatorPresetPath).toString('utf8') : undefined;
+const cuaGuidancePath = 'dsh/node_modules/@deepseek-ai/dsh-cua/lib/guidance.js';
+let cuaGuidanceModulePath;
+if (archiveFileExists(cuaGuidancePath)) {
+  const destination = contained(hostRoot, cuaGuidancePath);
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  fs.writeFileSync(destination, readEntry(cuaGuidancePath));
+  cuaGuidanceModulePath = destination;
+}
 fs.closeSync(fd);
 fd = undefined;
 const hostImport = (name) => import(pathToFileURL(path.join(hostRoot, 'dsh/node_modules', name, 'lib/index.js')).href);
@@ -204,6 +225,7 @@ await applyDevContext({
   systemPrompt: ctx.systemPrompt,
   sessionProjections: ctx.sessionProjections,
   webApp: { getAdvertisedUrl: () => 'https://offline.invalid/PRIVATE_WEB_MARKER' },
+  get: () => undefined,
 });
 const sandboxFiber = ctx.plugin(SandboxPolicyService, {
   mode: 'read-only', workspaceRoot: path.resolve(tempRoot, 'DSH-workspace'),
@@ -262,6 +284,19 @@ function replaceOnce(text, from, to, label) {
   assert.equal(text.split(from).length, 2, `Unsupported ${label} prose; expected one recognized target`);
   return text.replace(from, to);
 }
+function assertSameAssembly(actual, expected, message = 'Projection never rewrites the admitted prompt assembly') {
+  const { systemUpdates: actualUpdates, ...actualFields } = actual;
+  const { systemUpdates: expectedUpdates, ...expectedFields } = expected;
+  if (typeof expectedUpdates === 'function') {
+    assert.equal(typeof actualUpdates, 'function', `${message}: systemUpdates must remain a function`);
+    assert.deepEqual(actualUpdates(false), expectedUpdates(false), `${message}: systemUpdates(false) results must match`);
+    assert.deepEqual(actualUpdates(true), expectedUpdates(true), `${message}: systemUpdates(true) results must match`);
+  } else {
+    assert.ok(!Object.hasOwn(actual, 'systemUpdates') && !Object.hasOwn(expected, 'systemUpdates'),
+      `${message}: systemUpdates must stay absent`);
+  }
+  assert.deepEqual(actualFields, expectedFields, message);
+}
 function expectedDevPrompt(text, kind, legacy = false) {
   const source = kind === 'source';
   let expected = replaceOnce(text,
@@ -278,6 +313,122 @@ const expectedSource = expectedDevPrompt(sourcePrompt, 'source');
 const expectedWeb = expectedDevPrompt(webPrompt, 'web');
 const expectedLegacySource = expectedDevPrompt(sourceLegacyText, 'source', true);
 const expectedLegacyWeb = expectedDevPrompt(webLegacyText, 'web', true);
+// Generate one real system-prompt admission message through the archived
+// SystemPrompt service so fixtures carry the exact 0.3.0-rc.4 attribution shape.
+async function systemUpdateMessage(id, sections) {
+  const fixtureCtx = new Context();
+  fixtureCtx.provide('sessionProjections', { register: async spec => ({ stateOf: session => spec.key === 'sandboxMode' ? session.offlineMode : spec.init() }) });
+  const fiber = fixtureCtx.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false });
+  await fiber;
+  const disposeSections = [];
+  try {
+    for (const section of sections) disposeSections.push(fixtureCtx.systemPrompt.section(section));
+    const session = { id: 'synthetic-prompt-update', surface: { nodes: [] } };
+    const assembly = await fixtureCtx.systemPrompt.assemble({ session, modelSelection: { provider, model: targetModel } });
+    const updates = assembly.systemUpdates(false);
+    assert.equal(updates.length, 1, `${id}: expected one real system-prompt admission update`);
+    const { message } = updates[0];
+    assert.equal(message.role, 'system', `${id}: admission role`);
+    assert.equal(message.source?.kind, 'system-prompt', `${id}: admission source kind`);
+    assert.equal(message.content.length, sections.length, `${id}: one text block per section`);
+    assert.ok(message.content.every(block => block?.type === 'text' && typeof block.text === 'string'), `${id}: text blocks`);
+    return freezeMessage({ ...JSON.parse(JSON.stringify(message)), id });
+  } finally {
+    for (const dispose of disposeSections.reverse()) dispose();
+    await fiber.dispose();
+  }
+}
+let creatorFixture;
+if (creatorPreset !== undefined) {
+  const creatorModelPrefix = 'You are a coding agent powered by the {{model}} model.';
+  const creatorHelp = 'You help the user customize DeepSeek Harness itself.';
+  assert.ok(creatorPreset.includes(creatorModelPrefix), 'Unsupported Creator preset model prefix; re-audit projection');
+  assert.ok(creatorPreset.includes(creatorHelp), 'Unsupported Creator preset help sentence; re-audit projection');
+  const creatorPersona = `You are a coding agent powered by the ${targetModel} model. ${creatorHelp}`;
+  const creatorExpected = replaceOnce(creatorPersona, creatorHelp,
+    'You help the user customize the application itself.', 'Creator preset persona');
+  const customPersona = 'You are a custom persona author. You help the user customize DeepSeek Harness itself. Keep this custom persona verbatim.';
+  const suffixText = creatorPersona + ' Keep this exact name in replies.\n\n' + creatorHelp + ' Keep this custom suffix.';
+  const creatorMessage = await systemUpdateMessage('creator-persona', [
+    { name: 'deployment:persona-prefix', order: 0, text: creatorPersona },
+  ]);
+  const suffixMessage = await systemUpdateMessage('creator-suffix', [
+    { name: 'deployment:persona-suffix', order: 10200, text: suffixText },
+  ]);
+  assert.deepEqual(creatorMessage.source.sections.map(({ name, state, contentIndex }) => ({ name, state, contentIndex })),
+    [{ name: 'deployment:persona-prefix', state: 'active', contentIndex: 0 }], 'Creator prefix attribution from archived SystemPrompt');
+  assert.deepEqual(suffixMessage.source.sections.map(({ name, state, contentIndex }) => ({ name, state, contentIndex })),
+    [{ name: 'deployment:persona-suffix', state: 'active', contentIndex: 0 }], 'Persona suffix attribution from archived SystemPrompt');
+  assert.equal(creatorMessage.content[0].text, creatorPersona, 'Creator prefix fixture text');
+  assert.equal(suffixMessage.content[0].text, suffixText, 'Persona suffix fixture text');
+  creatorFixture = { creatorPersona, creatorExpected, customPersona, suffixText, creatorMessage, suffixMessage };
+}
+let cuaGuidanceFixtures;
+if (cuaGuidanceModulePath !== undefined) {
+  const { COMMON_GUIDANCE, PLATFORM_INPUT_NOTES, withHeldInputGuidance, withSystemInputGuidance } =
+    await import(pathToFileURL(cuaGuidanceModulePath).href);
+  const baseCuaGuidance = withSystemInputGuidance(withHeldInputGuidance(COMMON_GUIDANCE));
+  // Match @deepseek-ai/dsh-cua-windows: both background and system-input notes
+  // occupy the platform-only slot before a blank line and the held-input rules.
+  const platformInputNotes = [
+    'Windows posts background keyboard and mouse input via PostMessage. Known limits:',
+    '- Simulated keyboard does not support UWP applications because AttachThreadInput is unavailable.',
+    '- Modifier and multi-key combinations can be unreliable because of PostMessage limits.',
+    '- Simulated mouse does not support UI frameworks with EnableMouseInPointer enabled, including UWP, WPF, and WinUI; Chromium-based applications are known to work.',
+    'With useSystemInput: true, Windows posts system input via SendInput. Known limits:',
+    '- Input may not be received when the user changes focus mid-operation.',
+    '- Raw-input enabled games do not process SendInput.',
+  ].join('\n') + '\n\n';
+  const disruptiveDsh = 'approval or refusal lasts until this session closes or DSH restarts.';
+  const heldDsh = 'After a DSH stop, the next CUA operation waits for any pending cleanup.';
+  cuaGuidanceFixtures = [];
+  for (const { id, platformNotes } of [
+    { id: 'cua-guidance', platformNotes: '' },
+    { id: 'cua-guidance-platform-notes', platformNotes: platformInputNotes },
+  ]) {
+    // Providers substitute the platform-only slot before sending; empty notes
+    // leave the placeholder-free paragraph break that a provider notes block would.
+    const stockCuaGuidance = baseCuaGuidance.replace(PLATFORM_INPUT_NOTES, platformNotes);
+    assert.ok(stockCuaGuidance.includes(disruptiveDsh), `${id}: unsupported CUA disruptive-input guidance; re-audit projection`);
+    assert.ok(stockCuaGuidance.includes(heldDsh), `${id}: unsupported CUA held-input guidance; re-audit projection`);
+    assert.ok(!stockCuaGuidance.includes('DeepSeek Harness'), `${id}: unexpected brand text in CUA guidance fixture`);
+    if (platformNotes) assert.ok(stockCuaGuidance.includes(platformNotes), `${id}: platform notes must render verbatim`);
+    let expectedCuaGuidance = replaceOnce(stockCuaGuidance, disruptiveDsh,
+      'approval or refusal lasts until this session closes or the application restarts.', id + ' CUA disruptive-input guidance');
+    expectedCuaGuidance = replaceOnce(expectedCuaGuidance, heldDsh,
+      'After an application stop, the next CUA operation waits for any pending cleanup.', id + ' CUA held-input guidance');
+    const message = await systemUpdateMessage(id, [
+      { name: 'computer-use:dsh-cua', order: 3000, text: stockCuaGuidance },
+    ]);
+    assert.deepEqual(message.source.sections.map(({ name, state, contentIndex }) => ({ name, state, contentIndex })),
+      [{ name: 'computer-use:dsh-cua', state: 'active', contentIndex: 0 }], `${id}: CUA attribution from archived SystemPrompt`);
+    assert.equal(message.content[0].text, stockCuaGuidance, `${id}: CUA fixture text`);
+    cuaGuidanceFixtures.push({ id, stockCuaGuidance, expectedCuaGuidance, message });
+  }
+}
+let cuaMixedFixture;
+if (cuaGuidanceFixtures) {
+  const { stockCuaGuidance, expectedCuaGuidance } = cuaGuidanceFixtures[0];
+  const message = await systemUpdateMessage('cua-mixed-attribution', [
+    { name: 'computer-use:dsh-cua', order: 0, text: stockCuaGuidance },
+    { name: 'plugin:custom', order: 1, text: stockCuaGuidance },
+  ]);
+  assert.deepEqual(message.source.sections.map(({ name, state, contentIndex }) => ({ name, state, contentIndex })), [
+    { name: 'computer-use:dsh-cua', state: 'active', contentIndex: 0 },
+    { name: 'plugin:custom', state: 'active', contentIndex: 1 },
+  ], 'Multi-block CUA attribution from archived SystemPrompt');
+  assert.equal(message.content.length, 2, 'Multi-block CUA fixture has two blocks');
+  assert.equal(message.content[0].text, stockCuaGuidance, 'Multi-block CUA block 0 text');
+  assert.equal(message.content[1].text, stockCuaGuidance, 'Multi-block CUA block 1 text');
+  cuaMixedFixture = { message, expectedFirst: expectedCuaGuidance, second: stockCuaGuidance };
+}
+const unattributedNegative = (() => {
+  const parts = [];
+  if (creatorFixture) parts.push(creatorFixture.creatorPersona);
+  if (cuaGuidanceFixtures) parts.push(cuaGuidanceFixtures[0].stockCuaGuidance);
+  return parts.length ? { id: 'unattributed-creator-cua', role: 'system', source: { kind: 'system-prompt' },
+    content: [{ type: 'text', text: parts.join('\n\n') }] } : undefined;
+})();
 const appendedConstraint = '\nKeep the additional DSH sandbox approval constraint.';
 const sandboxTexts = [];
 for (const mode of ['read-only', 'workspace-write', 'danger-full-access']) {
@@ -379,6 +530,14 @@ const fixtureMessages = [
   { id: 'official-web', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: webPrompt }] },
   { id: 'pure-old-identity', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: identity }] },
   { id: 'old-system', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: hostBody }] },
+  ...(creatorFixture ? [
+    creatorFixture.creatorMessage,
+    creatorFixture.suffixMessage,
+    { id: 'custom-persona', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: creatorFixture.customPersona }] },
+  ] : []),
+  ...(cuaGuidanceFixtures ? cuaGuidanceFixtures.map(({ message }) => message) : []),
+  ...(cuaMixedFixture ? [cuaMixedFixture.message] : []),
+  ...(unattributedNegative ? [unattributedNegative] : []),
   { id: 'old-context', role: 'user', source: { kind: 'runtime-context', form: 'snapshot', sections: oldSnapshotSections }, content: [{ type: 'text', text: joinContextSections(oldSnapshotSections) }] },
   { id: 'old-locations-cleared', role: 'user', source: { kind: 'runtime-context', form: 'snapshot', sections: locationsOnly }, content: [{ type: 'text', text: joinContextSections(locationsOnly) }] },
   ...currentRuntimeFixtures.map(({ message }) => message),
@@ -445,6 +604,35 @@ function assertProjected(seen) {
   assert.ok(!officialWeb.includes('only dsh web injects window.__DSH_BOOT__'));
   assert.ok(officialWeb.includes('The browser provides no implicit DOM, route, or screenshot context.'));
   assert.ok(officialWeb.includes('Do not start a replacement server unless the user asks'));
+  if (creatorFixture) {
+    const creatorText = message('creator-persona').content[0].text;
+    assert.equal(creatorText, creatorFixture.creatorExpected, 'Only the stock Creator help sentence changes; model name and tail stay verbatim');
+    assert.ok(creatorText.includes(targetModel), 'Creator model name must remain verbatim');
+    assert.deepEqual(message('creator-persona').source, creatorFixture.creatorMessage.source, 'Creator prefix attribution remains intact');
+    const suffixText = message('creator-suffix').content[0].text;
+    assert.equal(suffixText, creatorFixture.suffixText, 'User persona suffix with Creator wording must remain verbatim');
+    assert.deepEqual(message('creator-suffix').source, creatorFixture.suffixMessage.source, 'Persona suffix attribution remains intact');
+    assert.equal(message('custom-persona').content[0].text, creatorFixture.customPersona, 'Custom persona message must remain verbatim');
+  }
+  if (cuaGuidanceFixtures) {
+    for (const { id, expectedCuaGuidance, message: fixture } of cuaGuidanceFixtures) {
+      assert.equal(message(id).content[0].text, expectedCuaGuidance,
+        `${id}: only the two exact CUA DSH phrases change; the entire remaining guidance must remain verbatim`);
+      assert.deepEqual(message(id).source, fixture.source, `${id}: CUA attribution remains intact`);
+    }
+  }
+  if (cuaMixedFixture) {
+    const mixed = message('cua-mixed-attribution');
+    assert.equal(mixed.content[0].text, cuaMixedFixture.expectedFirst,
+      'Multi-block CUA: stock computer-use:dsh-cua block is neutralized');
+    assert.equal(mixed.content[1].text, cuaMixedFixture.second,
+      'Multi-block CUA: identically worded plugin:custom block remains verbatim');
+    assert.deepEqual(mixed.source, cuaMixedFixture.message.source, 'Multi-block CUA attribution remains intact');
+  }
+  if (unattributedNegative) {
+    assert.deepEqual(message(unattributedNegative.id), fixtureMessages.find(m => m.id === unattributedNegative.id),
+      'Unattributed Creator and CUA wording must remain verbatim without section provenance');
+  }
   for (const constraint of ['Keep the additional system source constraint.', 'Keep the additional system web constraint.', customSystem]) assert.ok(hostText.includes(constraint));
   const snapshotText = message('old-context').content[0].text;
   assert.ok(!snapshotText.includes(sourceLine) && !snapshotText.includes(webLine));
@@ -481,14 +669,16 @@ try {
   privacyFiber = ctx.plugin(privacy, { enabled: true, models });
   await privacyFiber;
   assert.deepEqual(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(llm), 'forAdapter'), originalPrototypeDescriptor, 'Activation never patches the prototype');
-  assert.deepEqual(await assemble(), baselineAssembly, 'Projection never rewrites the admitted prompt assembly');
-  assert.deepEqual(await assemble(otherModel), baselineAssembly);
+  assertSameAssembly(await assemble(), baselineAssembly, 'Projection never rewrites the admitted prompt assembly');
+  assertSameAssembly(await assemble(otherModel), baselineAssembly);
   cases.push('assembly: unchanged for matched and unmatched routes');
   const first = await run(request(), true);
   assertProjected(first.seen);
   assert.throws(() => first.handle.stream(request()), /only be dispatched once/);
   cases.push('prepared call: owned prose projected once, extra constraints and all tools/skills preserved');
   cases.push('archive-generated prose: identity, source/web bodies and location lines, all three sandbox modes, both global AGENTS introductions and paths; exact remaining text preserved');
+  if (creatorFixture) cases.push('archive-generated Creator preset persona: attributed deployment:persona-prefix stock opening neutralized, model name preserved; deployment:persona-suffix and custom persona preserved verbatim');
+  if (cuaGuidanceFixtures) cases.push('archive-generated CUA guidance: attributed computer-use:dsh-cua neutralized only on the two anchored DSH phrases for empty and platform-notes renderings; identically worded plugin:custom and unattributed sections preserved verbatim');
   cases.push('actual AgentLoop RuntimeContextProjection.project: first, retained and dropped replacement, clear, unchanged/empty, location-only clear, quoted-location appended constraints, closing-tag escapes, all sandbox modes and outer wrapper prose; legacy joinContextSections compatibility retained');
   const retry = await run(request(), true);
   assertProjected(retry.seen);
@@ -553,7 +743,7 @@ try {
   cases.push('middleware veto: no-next prevents dispatch and extra preparation');
   await privacyFiber.update({ enabled: false, models }, true);
   assert.deepEqual((await run(request(), true)).seen, request());
-  assert.deepEqual(await assemble(), baselineAssembly);
+  assertSameAssembly(await assemble(), baselineAssembly);
   cases.push('settings update: disabled adapter input equals baseline');
   await privacyFiber.update({ enabled: true, models: ['*'] }, true);
   assert.deepEqual((await run(request())).seen, request(), 'Asterisk is literal');
@@ -567,12 +757,12 @@ try {
   assert.deepEqual(Object.getOwnPropertyDescriptor(llm, 'forAdapter'), originalDescriptor);
   assert.deepEqual(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(llm), 'forAdapter'), originalPrototypeDescriptor);
   assert.deepEqual((await run(request(), true)).seen, request());
-  assert.deepEqual(await assemble(), baselineAssembly);
+  assertSameAssembly(await assemble(), baselineAssembly);
   cases.push('unload: own descriptor, prototype, adapter behavior, and assembly baseline restored');
   assert.equal(blockedNetworkAttempts, 0);
   const report = {
     hostVersion: extracted.get('@deepseek-ai/dsh-llm'),
-    fixtureSource: 'Real SystemPrompt identity, dev-context apply, SandboxPolicyService, renderAgentInstructions and actual private AgentLoop RuntimeContextProjection.project from supplied app.asar; legacy literals parsed as strict JSON objects without eval',
+    fixtureSource: 'Real SystemPrompt identity, dev-context apply, SandboxPolicyService, renderAgentInstructions, optional Creator preset persona, optional CUA guidance and actual private AgentLoop RuntimeContextProjection.project from supplied app.asar; legacy literals parsed as strict JSON objects without eval',
     runtimeContextProducer: { path: runtimeProjectionPath, version: runtimeProjectionManifest.version, classLine: runtimeProjectionModule.slice(0, runtimeClassOffset).split('\n').length, execution: 'Exact complete archived class compiled in a test-only VM; constructor skipped; actual createUserMessage/deepEqualJson and parsed SOURCE/CLEARED injected; no AgentLoop module import', fixtures: currentRuntimeFixtures.map(({ message }) => message.id) },
     packages: Object.fromEntries(extracted), cases,
     adapter: { type: 'in-memory fake adapter', preparations, dispatches, waterfallEntries, networkCalls: 0, blockedNetworkAttempts },

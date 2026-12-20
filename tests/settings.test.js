@@ -43,7 +43,7 @@ test('presentation is scoped to the owning fiber and optional settings service',
 async function settingsHarness() {
   const effects=[], slots=new Map(), hooks=[];
   let i, registered, currentLocale='zh', state={status:'ready',value:{enabled:true,models:['old-model']},revision:9,writable:true}, accept=true;
-  const calls=[];
+  const calls=[], catalogCalls=[];
   const React={createElement:(type,props,...children)=>({type,props:{...props,children}}),
     useId:()=> 'page-test', useCallback:f=>f, useSyncExternalStore:(_sub,snap)=>snap(),
     useState(value){const n=i++;if(!(n in hooks))hooks[n]=value;return [hooks[n],val=>{hooks[n]=val;}];}};
@@ -54,18 +54,23 @@ async function settingsHarness() {
   const form={getSnapshot:()=>state,subscribe:()=>()=>{},async mutate(ops,revision){
     calls.push({ops:JSON.parse(JSON.stringify(ops)),revision});return accept;
   }};
+  const remote={models:{catalog:async()=>{
+    catalogCalls.push(1);
+    return {ok:true,value:{groups:[{id:'gateway',name:'Gateway',models:[{id:'fast',name:'Fast'}]}]}};
+  }}};
   const ctx={effect:setup=>effects.push(setup()),
     slots:{inject:(_name,setup)=>setup(),register:(meta,component)=>{
       assert.ok(!slots.has(meta.name));slots.set(meta.name,{meta,component});return ()=>slots.delete(meta.name);
     }}, configForms:{get(ns){assert.equal(ns,'unbrand');return form;},
       whileServed(names,setup){assert.deepEqual([...names],['unbrand']);return setup();}},
     locale:{register(ns,dict){assert.equal(ns,'unbrand');registered=dict;return ()=>{};},
-      bind:()=>key=>registered[currentLocale][key]},remote:{session:{modelCatalog:async()=>({ok:true,value:{groups:[]}})}}};
+    bind:()=>key=>registered[currentLocale][key]},remote,
+    get(name){return remote[name.slice('remote.'.length)];}};
   client.apply(ctx);
   function render(){i=0;const {meta,component}=slots.get('settings.section');return component({...meta.inject(),t:key=>key});}
   function find(tree,match){if (!tree||typeof tree!=='object') return undefined;
     if(match(tree))return tree;for(const child of tree.props.children){const found=find(child,match);if(found)return found;}}
-  return {slots,render,calls,form,find, setLocale(x){currentLocale=x;}, setAccept(x){accept=x;},
+  return {client,slots,render,calls,catalogCalls,remote,form,find, setLocale(x){currentLocale=x;}, setAccept(x){accept=x;},
     patchState(p){state={...state,...p};},dispose(){for(const stop of effects.reverse())stop();}};
 }
 
@@ -81,6 +86,40 @@ test('only the stand-alone section and its icon register; both follow the served
   assert.equal(meta.inject().form,ui.form);
   assert.ok((await meta.inject().loadCatalog()).ok);
   ui.dispose();assert.equal(ui.slots.size,0);
+});
+
+test('prefers the new catalog without requiring either catalog service', async()=>{
+  const ui=await settingsHarness();
+  assert.ok(ui.client.inject.includes('remote'));
+  assert.ok(!ui.client.inject.includes('remote.models'));
+  assert.ok(!ui.client.inject.includes('remote.session'));
+  assert.equal(ui.remote.session,undefined);
+  let legacyCalls=0;
+  ui.remote.session={modelCatalog:async()=>{legacyCalls++;return {ok:true,value:{groups:[]}};}};
+  ui.catalogCalls.length=0;
+  const {meta}=ui.slots.get('settings.section');
+  const result=await meta.inject().loadCatalog();
+  assert.equal(ui.catalogCalls.length,1);
+  assert.equal(legacyCalls,0);
+  assert.equal(result.ok,true);
+  assert.deepEqual(result.value.groups.map(group=>group.id),['gateway']);
+  assert.deepEqual(result.value.groups[0].models.map(model=>model.id),['fast']);
+  ui.dispose();
+});
+
+test('falls back to the old catalog and permits manual IDs without either catalog', async()=>{
+  const ui=await settingsHarness();
+  delete ui.remote.models;
+  const oldCatalog={ok:true,value:{groups:[{id:'legacy',models:[{id:'model'}]}]}};
+  let legacyCalls=0;
+  ui.remote.session={modelCatalog:async()=>{legacyCalls++;return oldCatalog;}};
+  const {meta}=ui.slots.get('settings.section');
+  assert.equal(await meta.inject().loadCatalog(),oldCatalog);
+  assert.equal(legacyCalls,1);
+  delete ui.remote.session;
+  assert.equal(await meta.inject().loadCatalog(),undefined);
+  assert.equal(pickerIn(ui,ui.render()).props.disabled,false);
+  ui.dispose();
 });
 
 test('old values load; changing models and switch performs one revision-fenced save', async()=>{

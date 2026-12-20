@@ -13,17 +13,32 @@ const sourceTail = 'Use this checkout only to inspect or extend DSH itself.';
 const webTail = 'because only dsh web injects window.__DSH_BOOT__.';
 const legacySource = /^The DeepSeek Harness implementation checkout is at (?:"(?:\\.|[^"\\])*"|(?:(?!\. )[^\r\n])+?)\.(?= The checkout location and current working directory are separate values)/;
 const legacyWeb = /^You are interacting with the user through the DeepSeek Harness Web GUI at (?:"(?:\\.|[^"\\])*"|https?:\/\/\S+?)\.(?= When the user refers to "this page")/;
+const creatorPrefix = /^You are a coding agent powered by the (?:(?! model\.|\. )[^\r\n])+ model\. You help the user customize DeepSeek Harness itself\.(?=$|\s)/;
+const creatorHelp = 'You help the user customize DeepSeek Harness itself.';
+const creatorHelpNeutral = 'You help the user customize the application itself.';
+const cuaDisruptive = 'System keyboard or mouse input is the most disruptive option (level 1).';
+const cuaDisruptiveDsh = 'approval or refusal lasts until this session closes or DSH restarts.';
+const cuaHeld = 'Explicit downs from sendKeyEvent and toggleMouse remain held across programs and turns until an explicit up releases them through the same target.';
+const cuaHeldDsh = 'After a DSH stop, the next CUA operation waits for any pending cleanup.';
 const starts = (line, sentence) => line.startsWith(sentence) && (line.length === sentence.length || /^\s/.test(line[sentence.length]));
 
-function projectLine(line) {
-  if (starts(line, identity)) return 'You are an AI assistant.' + line.slice(identity.length);
+function projectLine(line, rules) {
+  if (rules.identity && starts(line, identity)) return 'You are an AI assistant.' + line.slice(identity.length);
+  if (rules.cua && starts(line, cuaDisruptive)) {
+    return line.replace(cuaDisruptiveDsh,
+      'approval or refusal lasts until this session closes or the application restarts.');
+  }
+  if (rules.cua && starts(line, cuaHeld)) {
+    return line.replace(cuaHeldDsh,
+      'After an application stop, the next CUA operation waits for any pending cleanup.');
+  }
   let rest;
-  if (starts(line, sourceIntro) || legacySource.test(line)) {
+  if (rules.source && (starts(line, sourceIntro) || legacySource.test(line))) {
     rest = line.startsWith(sourceIntro) ? line.slice(sourceIntro.length) : line.replace(legacySource, '');
     return 'Treat the application source and the workspace as distinct locations.' +
       rest.replace(sourceTail, 'Use this checkout only to inspect or extend the application itself.');
   }
-  if (starts(line, webIntro) || legacyWeb.test(line)) {
+  if (rules.web && (starts(line, webIntro) || legacyWeb.test(line))) {
     rest = line.startsWith(webIntro) ? line.slice(webIntro.length) : line.replace(legacyWeb, '');
     return 'The user is interacting through a web interface.' +
       rest.replace(webTail, 'because its boot data is supplied by the running application.');
@@ -76,7 +91,7 @@ function neutralProse(text) {
   }).join('');
 }
 
-function learnedSystemText(text, templates) {
+function learnedSystemText(text, templates, sectionName, attributed) {
   const edits = [];
   for (const from of templates) {
     if (typeof from !== 'string' || !from) continue;
@@ -106,15 +121,43 @@ function learnedSystemText(text, templates) {
   }
   let result = '', offset = 0;
   for (const range of ranges) {
-    result += text.slice(offset, range.start) + neutralProse(systemText(text.slice(range.start, range.end)));
+    result += text.slice(offset, range.start) +
+      neutralProse(systemText(text.slice(range.start, range.end), [], sectionName, attributed));
     offset = range.end;
   }
   return result + text.slice(offset);
 }
 
-function systemText(text, templates = []) {
-  if (templates.length) text = learnedSystemText(text, templates);
-  if (!text.includes('DeepSeek Harness')) return text;
+function systemText(text, templates = [], sectionName, attributed = false) {
+  let rules;
+  if (attributed) {
+    if (typeof sectionName !== 'string') return text;
+    if (sectionName === 'deployment:persona-prefix') {
+      const creator = creatorPrefix.exec(text);
+      return creator
+        ? creator[0].slice(0, -creatorHelp.length) + creatorHelpNeutral + text.slice(creator[0].length)
+        : text;
+    }
+    if (sectionName === 'computer-use:dsh-cua') {
+      rules = { identity: false, source: false, web: false, cua: true };
+    } else if (sectionName === 'harness:identity' || sectionName === 'harness:source' ||
+               sectionName === 'app:web-surface') {
+      if (templates.length) text = learnedSystemText(text, templates, sectionName, attributed);
+      rules = {
+        identity: sectionName === 'harness:identity',
+        source: sectionName === 'harness:source',
+        web: sectionName === 'app:web-surface',
+        cua: false,
+      };
+    } else {
+      return text;
+    }
+  } else {
+    if (templates.length) text = learnedSystemText(text, templates, undefined, false);
+    rules = { identity: true, source: true, web: true, cua: false };
+  }
+  const cua = rules.cua;
+  if (!text.includes('DeepSeek Harness') && !(cua && text.includes('DSH'))) return text;
   // Rendered sections are separated by blank lines. Do not rewrite quotations
   // in the middle of another paragraph, indented commands, or fenced examples.
   let fresh = true, fence;
@@ -130,7 +173,7 @@ function systemText(text, templates = []) {
       return line;
     }
     if (marker) fence = marker[1];
-    const projected = fresh && !marker ? projectLine(line) : line;
+    const projected = fresh && !marker ? projectLine(line, rules) : line;
     fresh = !line.trim();
     return projected;
   });
@@ -161,7 +204,7 @@ const like = (previous, next) => Object.isFrozen(previous) ? Object.freeze(next)
 function mapChanged(values, fn) {
   let out;
   for (let index = 0; index < values.length; index++) {
-    const value = fn(values[index]);
+    const value = fn(values[index], index);
     if (!out && value !== values[index]) out = values.slice(0, index);
     if (out && value !== undefined) out.push(value);
   }
@@ -228,14 +271,46 @@ function projectInstructionHeading(msg) {
   return msg;
 }
 
+// Only an unambiguous active content block owned by one named section can
+// enable section-specific rules. An empty sections array still marks an
+// attributed host message, while notices, retired entries and duplicate claims
+// map to null and stay completely untouched.
+function attributedSections(msg) {
+  if (!Array.isArray(msg.source?.sections)) return undefined;
+  const byIndex = new Map();
+  for (const section of msg.source.sections) {
+    if (!Array.isArray(section?.noticeIndex)) continue;
+    for (const index of section.noticeIndex) {
+      if (Number.isInteger(index)) byIndex.set(index, null);
+    }
+  }
+  const length = Array.isArray(msg.content) ? msg.content.length : 0;
+  for (const section of msg.source.sections) {
+    if (!section || typeof section !== 'object') continue;
+    const index = section.contentIndex;
+    if (!Number.isInteger(index) || index < 0 || index >= length) continue;
+    if (section.state === 'active' && typeof section.name === 'string' &&
+        section.name.length > 0 && !byIndex.has(index)) {
+      byIndex.set(index, section.name);
+    } else {
+      byIndex.set(index, null);
+    }
+  }
+  return byIndex;
+}
+
 function projectMessage(msg, templates) {
   if (!Array.isArray(msg?.content)) return msg;
   if (msg.role === 'user' && msg.source?.kind === 'runtime-context') return runtimeSnapshot(msg);
   if (msg.role === 'user' && msg.source?.kind === 'agent-instructions') return projectInstructionHeading(msg);
   if (msg.role !== 'system' || msg.source?.kind !== 'system-prompt') return msg;
-  const content = mapChanged(msg.content, block => {
+  const sections = attributedSections(msg);
+  const attributed = sections !== undefined;
+  const content = mapChanged(msg.content, (block, index) => {
     if (block?.type !== 'text' || typeof block.text !== 'string') return block;
-    const text = systemText(block.text, templates);
+    const sectionName = attributed ? sections.get(index) : undefined;
+    if (attributed && typeof sectionName !== 'string') return block;
+    const text = systemText(block.text, templates, sectionName, attributed);
     return text === block.text ? block : like(block, {...block, text});
   });
   return content === msg.content ? msg : like(msg, {...msg, content});

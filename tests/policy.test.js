@@ -221,3 +221,301 @@ test('only the proven leading user-global instruction heading changes; instructi
     }
   }
 });
+
+const active = (name, contentIndex = 0) => ({name, order: contentIndex, state: 'active', contentIndex});
+const attributed = (text, name, contentIndex = 0) => ({role: 'system',
+  source: {kind: 'system-prompt', sections: [active(name, contentIndex)]}, content: [block(text)]});
+const creatorCombined = model => `You are a coding agent powered by the ${model} model. You help the user customize DeepSeek Harness itself.`;
+const creatorHelp = 'You help the user customize DeepSeek Harness itself.';
+const creatorNeutral = 'You help the user customize the application itself.';
+
+test('Creator preset persona prefix changes only the stock opening of a deployment:persona-prefix block', () => {
+  for (const [model, tail] of [
+    ['deepseek-v4',''],
+    ['vendor/claude-sonnet-4',' Ask before changing files.'],
+    ['DeepSeek Flash Preview',' Keep the rest of the paragraph.'],
+  ]) {
+    const text = creatorCombined(model) + tail;
+    const msg = freeze(attributed(text, 'deployment:persona-prefix')), result = run(msg);
+    assert.equal(result.content[0].text,
+      creatorCombined(model).replace(creatorHelp, creatorNeutral) + tail);
+    assert.equal(msg.content[0].text, text);
+    assert.ok(Object.isFrozen(result) && Object.isFrozen(result.content[0]));
+    assert.strictEqual(result.source, msg.source);
+    assert.strictEqual(run(result), result);
+  }
+  const stable = freeze(attributed(creatorNeutral, 'deployment:persona-prefix'));
+  assert.strictEqual(run(stable), stable);
+});
+
+test('Creator neutralization requires the complete stock prefix at block start in deployment:persona-prefix', () => {
+  const combined = creatorCombined('deepseek-v4');
+  for (const sectionName of ['deployment:persona-suffix', 'plugin:custom', 'harness:identity']) {
+    for (const text of [combined, creatorHelp, combined + '\n\n' + creatorHelp]) {
+      const msg = freeze(attributed(text, sectionName));
+      assert.strictEqual(run(msg), msg);
+    }
+  }
+  const standalone = freeze(attributed(creatorHelp, 'deployment:persona-prefix'));
+  assert.strictEqual(run(standalone), standalone);
+  const crossSentence = 'You are a coding agent powered by the custom. Another sentence model. You help the user customize DeepSeek Harness itself.';
+  const cross = freeze(attributed(crossSentence, 'deployment:persona-prefix'));
+  assert.strictEqual(run(cross), cross);
+  const later = freeze(attributed('Custom persona line.\n\n' + combined, 'deployment:persona-prefix'));
+  assert.strictEqual(run(later), later);
+  for (const text of ['    ' + combined, '```text\n' + combined + '\n```']) {
+    const msg = freeze(attributed(text, 'deployment:persona-prefix'));
+    assert.strictEqual(run(msg), msg);
+  }
+  const trailing = combined + ' Ask before changing files.\n\nKeep this custom paragraph about DeepSeek Harness.';
+  const msg = freeze(attributed(trailing, 'deployment:persona-prefix')), result = run(msg);
+  assert.equal(result.content[0].text,
+    combined.replace(creatorHelp, creatorNeutral) +
+    ' Ask before changing files.\n\nKeep this custom paragraph about DeepSeek Harness.');
+  assert.equal(msg.content[0].text, trailing);
+  assert.ok(Object.isFrozen(result) && Object.isFrozen(result.content[0]));
+  assert.strictEqual(run(result), result);
+});
+
+test('platform review probes: identically worded CUA sections and a persona suffix stay conservative', () => {
+  const keyboard = 'System keyboard or mouse input is the most disruptive option (level 1). Prefer lower levels when possible. approval or refusal lasts until this session closes or DSH restarts.';
+  const source = {kind: 'system-prompt', sections: [
+    {name: 'computer-use:dsh-cua', order: 0, state: 'active', contentIndex: 0},
+    {name: 'plugin:custom', order: 1, state: 'active', contentIndex: 1},
+  ]};
+  const msg = freeze({role: 'system', source, content: [block(keyboard), block(keyboard)]});
+  const result = run(msg);
+  assert.match(result.content[0].text, /the application restarts/);
+  assert.equal(result.content[1].text, keyboard);
+  assert.strictEqual(result.content[1], msg.content[1]);
+  assert.strictEqual(result.source, msg.source);
+  assert.equal(msg.content[0].text, keyboard);
+  for (const value of [result, result.content, result.content[0], result.content[1]]) assert.ok(Object.isFrozen(value));
+  assert.strictEqual(run(result), result);
+  const suffixText = 'You help the user customize DeepSeek Harness itself. Keep this exact name in replies.';
+  const suffix = freeze({role: 'system',
+    source: {kind: 'system-prompt', sections: [{name: 'deployment:persona-suffix', order: 0, state: 'active', contentIndex: 0}]},
+    content: [block(suffixText)]});
+  assert.strictEqual(run(suffix), suffix);
+});
+
+test('custom personas, mid-paragraph text, fenced examples and non-system messages keep creator wording', () => {
+  const combined = creatorCombined('deepseek-v4');
+  const untouched = [
+    'You are a DeepSeek Harness plugin architect.',
+    'You are an AI coding agent powered by the deepseek-v4 model. You help the user customize DeepSeek Harness itself.',
+    'Introduce. ' + creatorHelp,
+    'Lead paragraph.\n' + creatorHelp,
+    'Lead paragraph.\n' + combined,
+    '    ' + combined,
+    '    ' + creatorHelp,
+    '```text\n\n' + combined + '\n\n' + creatorHelp + '\n\n```',
+    '~~~md\n\n' + creatorHelp + '\n\n~~~',
+  ].join('\n\n');
+  for (const msg of [freeze(attributed(untouched, 'deployment:persona-prefix')), freeze(sys(untouched))]) {
+    assert.strictEqual(run(msg), msg);
+  }
+  for (const role of ['user','assistant','developer','tool']) {
+    const other = freeze({role,content:[block(combined+'\n\n'+creatorHelp)]});
+    assert.strictEqual(run(other), other);
+  }
+  for (const source of [{kind:'skill',name:'creator'},{kind:'plugin',plugin:'example'},undefined]) {
+    const other = freeze({role:'system',...(source ? {source} : {}),content:[block(combined+'\n\n'+creatorHelp)]});
+    assert.strictEqual(run(other), other);
+  }
+});
+
+test('unattributed system prompts keep Creator and CUA wording literal while legacy rules still apply', () => {
+  const keyboard = 'System keyboard or mouse input is the most disruptive option (level 1). Prefer lower levels when possible. approval or refusal lasts until this session closes or DSH restarts.';
+  const held = 'Explicit downs from sendKeyEvent and toggleMouse remain held across programs and turns until an explicit up releases them through the same target. Other DSH guidance stays literal. After a DSH stop, the next CUA operation waits for any pending cleanup. Keep the tail.';
+  const unattributed = freeze({role: 'system', source: {kind: 'system-prompt'},
+    content: [block(creatorCombined('deepseek-v4')), block([keyboard, held].join('\n\n'))]});
+  assert.strictEqual(run(unattributed), unattributed);
+  const legacyText = [
+    identity,
+    'The runtime context names the DeepSeek Harness implementation checkout. Use this checkout only to inspect or extend DSH itself.',
+    'You are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names. because only dsh web injects window.__DSH_BOOT__.',
+  ].join('\n\n');
+  const legacy = freeze({role: 'system', source: {kind: 'system-prompt'}, content: [block(legacyText)]});
+  assert.equal(run(legacy).content[0].text, [
+    neutral,
+    'Treat the application source and the workspace as distinct locations. Use this checkout only to inspect or extend the application itself.',
+    'The user is interacting through a web interface. because its boot data is supplied by the running application.',
+  ].join('\n\n'));
+});
+
+test('retired, duplicate, notice and invalid attribution never enable Creator or CUA neutralization', () => {
+  const combined = creatorCombined('deepseek-v4');
+  const keyboard = 'System keyboard or mouse input is the most disruptive option (level 1). Prefer lower levels when possible. approval or refusal lasts until this session closes or DSH restarts.';
+  const keyboardNeutral = keyboard.replace('approval or refusal lasts until this session closes or DSH restarts.',
+    'approval or refusal lasts until this session closes or the application restarts.');
+  const cases = [
+    {role: 'system', source: {kind: 'system-prompt', sections: [
+      {name: 'deployment:persona-prefix', order: 0, state: 'retired', noticeIndex: [0]}]}, content: [block(combined)]},
+    {role: 'system', source: {kind: 'system-prompt', sections: [
+      {name: 'computer-use:dsh-cua', order: 0, state: 'retired', contentIndex: 0}]}, content: [block(keyboard)]},
+    {role: 'system', source: {kind: 'system-prompt', sections: [
+      {name: 'computer-use:dsh-cua', order: 0, state: 'active', contentIndex: 0},
+      {name: 'plugin:custom', order: 1, state: 'active', contentIndex: 0}]}, content: [block(keyboard)]},
+    {role: 'system', source: {kind: 'system-prompt', sections: [
+      {name: 'deployment:persona-prefix', order: 0, state: 'active', contentIndex: 0},
+      {name: 'plugin:custom', order: 1, state: 'active', contentIndex: 0}]}, content: [block(combined)]},
+    {role: 'system', source: {kind: 'system-prompt', sections: [
+      {name: 'computer-use:dsh-cua', order: 0, state: 'active', contentIndex: 0, noticeIndex: [0]}]}, content: [block(keyboard)]},
+    {role: 'system', source: {kind: 'system-prompt', sections: [
+      {name: 'deployment:persona-prefix', order: 0, state: 'active', contentIndex: 0, noticeIndex: [0]}]}, content: [block(combined)]},
+    {role: 'system', source: {kind: 'system-prompt', sections: [
+      {name: 'plugin:notice', order: 0, state: 'active', contentIndex: 1, noticeIndex: [0]},
+      {name: 'computer-use:dsh-cua', order: 1, state: 'active', contentIndex: 0}]}, content: [block(keyboard), block('notice')]},
+    {role: 'system', source: {kind: 'system-prompt', sections: [
+      {name: 'computer-use:dsh-cua', order: 0, state: 'active', contentIndex: 0},
+      {name: 'plugin:notice', order: 1, state: 'active', contentIndex: 1, noticeIndex: [0]}]}, content: [block(keyboard), block('notice')]},
+    {role: 'system', source: {kind: 'system-prompt', sections: [
+      {name: '', order: 0, state: 'active', contentIndex: 0}]}, content: [block(keyboard)]},
+    {role: 'system', source: {kind: 'system-prompt', sections: [
+      {name: 'computer-use:dsh-cua', order: 0, state: 'active', contentIndex: 1}]}, content: [block(keyboard)]},
+  ];
+  for (const raw of cases) {
+    const msg = freeze(raw);
+    assert.strictEqual(run(msg), msg);
+  }
+  const noticeText = 'The following replaces the earlier instructions from computer-use:dsh-cua.';
+  const noticeMsg = freeze({role: 'system', source: {kind: 'system-prompt', sections: [
+    {name: 'computer-use:dsh-cua', order: 0, state: 'active', contentIndex: 1, noticeIndex: [0]}]},
+    content: [block(noticeText), block(keyboard)]});
+  const noticeResult = run(noticeMsg);
+  assert.equal(noticeResult.content[0].text, noticeText);
+  assert.strictEqual(noticeResult.content[0], noticeMsg.content[0]);
+  assert.equal(noticeResult.content[1].text, keyboardNeutral);
+  assert.ok(Object.isFrozen(noticeResult) && Object.isFrozen(noticeResult.content) &&
+    Object.isFrozen(noticeResult.content[0]) && Object.isFrozen(noticeResult.content[1]));
+  assert.strictEqual(run(noticeResult), noticeResult);
+  const creatorNotice = freeze({role: 'system', source: {kind: 'system-prompt', sections: [
+    {name: 'deployment:persona-prefix', order: 0, state: 'active', contentIndex: 1, noticeIndex: [0]}]},
+    content: [block('The following replaces the earlier instructions from deployment:persona-prefix.'), block(combined)]});
+  const creatorResult = run(creatorNotice);
+  assert.strictEqual(creatorResult.content[0], creatorNotice.content[0]);
+  assert.equal(creatorResult.content[1].text, combined.replace(creatorHelp, creatorNeutral));
+  assert.strictEqual(run(creatorResult), creatorResult);
+});
+
+test('attributed system prompts scope identity, source and web rules to their own stock sections', () => {
+  const sourceText = 'The runtime context names the DeepSeek Harness implementation checkout. Use this checkout only to inspect or extend DSH itself.';
+  const sourceNeutral = 'Treat the application source and the workspace as distinct locations. Use this checkout only to inspect or extend the application itself.';
+  const legacySourceText = 'The DeepSeek Harness implementation checkout is at "PRIVATE_SOURCE". The checkout location and current working directory are separate values.';
+  const legacySourceNeutral = 'Treat the application source and the workspace as distinct locations. The checkout location and current working directory are separate values.';
+  const webText = 'You are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names. because only dsh web injects window.__DSH_BOOT__.';
+  const webNeutral = 'The user is interacting through a web interface. because its boot data is supplied by the running application.';
+  const legacyWebText = 'You are interacting with the user through the DeepSeek Harness Web GUI at "https://example.invalid/". When the user refers to "this page", keep the exact wording.';
+  const legacyWebNeutral = 'The user is interacting through a web interface. When the user refers to "this page", keep the exact wording.';
+  const mixed = [identity, legacySourceText, sourceText, legacyWebText, webText].join('\n\n');
+  const msg = freeze({role: 'system', source: {kind: 'system-prompt', sections: [
+    active('harness:identity', 0), active('harness:source', 1), active('app:web-surface', 2)]},
+    content: [block(mixed), block(mixed), block(mixed)]});
+  const result = run(msg);
+  assert.equal(result.content[0].text,
+    [neutral, legacySourceText, sourceText, legacyWebText, webText].join('\n\n'));
+  assert.equal(result.content[1].text,
+    [identity, legacySourceNeutral, sourceNeutral, legacyWebText, webText].join('\n\n'));
+  assert.equal(result.content[2].text,
+    [identity, legacySourceText, sourceText, legacyWebNeutral, webNeutral].join('\n\n'));
+  assert.strictEqual(run(result), result);
+});
+
+test('attributed system prompts keep stock prose and learned templates literal outside their own sections', () => {
+  const sourceText = 'The runtime context names the DeepSeek Harness implementation checkout. Use this checkout only to inspect or extend DSH itself.';
+  const sourceNeutral = 'Treat the application source and the workspace as distinct locations. Use this checkout only to inspect or extend the application itself.';
+  const webText = 'You are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names. because only dsh web injects window.__DSH_BOOT__.';
+  const learned = 'A new DeepSeek Harness introduction. Keep approval before writes.';
+  const learnedNeutral = 'A new the application introduction. Keep approval before writes.';
+  const mixed = [identity, sourceText, webText, learned].join('\n\n');
+  const own = freeze({role: 'system', source: {kind: 'system-prompt', sections: [
+    active('harness:identity', 0), active('harness:source', 1), active('app:web-surface', 2)]},
+    content: [block(learned), block(learned), block(learned)]});
+  const ownResult = presentRequest({messages: [own]}, [learned]).messages[0];
+  assert.deepEqual(ownResult.content.map(block => block.text), [learnedNeutral, learnedNeutral, learnedNeutral]);
+  assert.strictEqual(presentRequest({messages: [ownResult]}, [learned]).messages[0], ownResult);
+  const otherNames = ['plugin:custom', 'deployment:persona-prefix', 'deployment:persona-suffix', 'computer-use:dsh-cua'];
+  const other = freeze({role: 'system', source: {kind: 'system-prompt',
+    sections: otherNames.map((name, index) => active(name, index))},
+    content: otherNames.map(() => block(mixed))});
+  const otherRequest = freeze({messages: [other]});
+  assert.strictEqual(presentRequest(otherRequest, [learned]), otherRequest);
+  const notice = freeze({role: 'system', source: {kind: 'system-prompt', sections: [
+    {name: 'harness:identity', order: 0, state: 'active', contentIndex: 1, noticeIndex: [0]}]},
+    content: [block(mixed), block(identity)]});
+  const noticeResult = presentRequest({messages: [notice]}, [learned]).messages[0];
+  assert.equal(noticeResult.content[0].text, mixed);
+  assert.strictEqual(noticeResult.content[0], notice.content[0]);
+  assert.equal(noticeResult.content[1].text, neutral);
+  const supersessionText = 'From this point onward, the following complete system prompt replaces all earlier system-prompt sections.\n\n' + mixed;
+  const superseded = freeze({role: 'system', source: {kind: 'system-prompt', sections: [
+    active('harness:source', 1)], reset: true, complete: true},
+    content: [block(supersessionText), block(sourceText)]});
+  const supersededResult = presentRequest({messages: [superseded]}, [learned]).messages[0];
+  assert.equal(supersededResult.content[0].text, supersessionText);
+  assert.strictEqual(supersededResult.content[0], superseded.content[0]);
+  assert.equal(supersededResult.content[1].text, sourceNeutral);
+  const empty = freeze({role: 'system', source: {kind: 'system-prompt', sections: []}, content: [block(mixed)]});
+  const emptyRequest = freeze({messages: [empty]});
+  assert.strictEqual(presentRequest(emptyRequest, [learned]), emptyRequest);
+});
+
+test('stock CUA guidance neutralizes only the two anchored DSH phrases in computer-use:dsh-cua sections', () => {
+  const keyboard = 'System keyboard or mouse input is the most disruptive option (level 1). Prefer lower levels when possible. approval or refusal lasts until this session closes or DSH restarts. Keep other DSH mentions literal.';
+  const keyboardNeutral = keyboard.replace('approval or refusal lasts until this session closes or DSH restarts.',
+    'approval or refusal lasts until this session closes or the application restarts.');
+  const held = 'Explicit downs from sendKeyEvent and toggleMouse remain held across programs and turns until an explicit up releases them through the same target. Other DSH guidance stays literal. After a DSH stop, the next CUA operation waits for any pending cleanup. Keep the tail.';
+  const heldNeutral = held.replace('After a DSH stop, the next CUA operation waits for any pending cleanup.',
+    'After an application stop, the next CUA operation waits for any pending cleanup.');
+  for (const [text, expected] of [[keyboard,keyboardNeutral],[held,heldNeutral]]) {
+    assert.ok(!text.includes('DeepSeek Harness'));
+    const msg = freeze(attributed(text, 'computer-use:dsh-cua')), result = run(msg);
+    assert.equal(result.content[0].text, expected);
+    assert.equal(msg.content[0].text, text);
+    assert.ok(Object.isFrozen(result) && Object.isFrozen(result.content[0]));
+    assert.strictEqual(run(result), result);
+  }
+  const combined = run(freeze({role: 'system', source: {kind: 'system-prompt', sections: [
+    active('harness:identity', 0), active('computer-use:dsh-cua', 1)]},
+    content: [block(identity), block([keyboard, held].join('\n\n'))]}));
+  assert.equal(combined.content[0].text, neutral);
+  assert.equal(combined.content[1].text, [keyboardNeutral, heldNeutral].join('\n\n'));
+});
+
+test('CUA anchoring leaves arbitrary DSH text, safety policy, skill bodies, code and tools untouched', () => {
+  const keyboard = 'System keyboard or mouse input is the most disruptive option (level 1). approval or refusal lasts until this session closes or DSH restarts.';
+  const held = 'Explicit downs from sendKeyEvent and toggleMouse remain held across programs and turns until an explicit up releases them through the same target. After a DSH stop, the next CUA operation waits for any pending cleanup.';
+  const arbitrary = [
+    'DSH restarts and approval or refusal lasts until this session closes or DSH restarts.',
+    'Intro. ' + keyboard,
+    'Lead paragraph.\n' + held,
+    '    ' + keyboard,
+    '    ' + held,
+    '```text\n\n' + keyboard + '\n\n' + held + '\n\n```',
+    '~~~md\n\n' + held + '\n\n~~~',
+  ].join('\n\n');
+  const frozenMsg = freeze(attributed(arbitrary, 'computer-use:dsh-cua'));
+  assert.strictEqual(run(frozenMsg), frozenMsg);
+  const body = keyboard+'\n\n'+held;
+  const expected = keyboard.replace('approval or refusal lasts until this session closes or DSH restarts.',
+    'approval or refusal lasts until this session closes or the application restarts.') + '\n\n' +
+    held.replace('After a DSH stop, the next CUA operation waits for any pending cleanup.',
+      'After an application stop, the next CUA operation waits for any pending cleanup.');
+  for (const role of ['system','user']) {
+    const other = freeze({role,source:{kind:'skill',name:'computer-use'},content:[block(body)]});
+    assert.strictEqual(run(other), other);
+  }
+  const request = freeze({messages:[attributed(body, 'computer-use:dsh-cua')],
+    tools:[{name:'computer',description:body,parameters:{description:body}}]});
+  const result = presentRequest(request);
+  assert.equal(result.messages[0].content[0].text, expected);
+  assert.strictEqual(result.tools, request.tools);
+  const safety = {name:'safety:policy',text:body+'\n\nKeep DSH safety wording.'};
+  const sandbox = {name:'sandbox:policy',text:'Current DSH file policy: read-only. Any available operation enforced by the DSH file sandbox cannot modify files.'};
+  const cleaned = run(freeze(snapshot([safety,sandbox])));
+  assert.strictEqual(cleaned.source.sections[0], safety);
+  assert.ok(cleaned.content[0].text.includes(safety.text));
+  assert.equal(cleaned.source.sections[1].text,
+    'Current file policy: read-only. Any available operation enforced by the file sandbox cannot modify files.');
+});

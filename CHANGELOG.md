@@ -1,5 +1,17 @@
 # 版本记录 · Changelog
 
+## 0.2.0
+
+- 停止按 DSH 版本号限制安装。设置页优先使用 `remote.models.catalog()`，旧接口可用时回退至 `remote.session.modelCatalog()`，目录不可用时仍可手动填写模型 ID。
+- 精确中性化 0.3 原厂 Creator 预设人设句，保留模型名及用户或部署自定义人设原文。
+- 针对自 `0.3.0-rc.2` 默认启用的 CUA 系统提示段（`computer-use:dsh-cua`）两处固定 `DSH` 措辞做强锚定精确中性化；不泛化替换 `DSH`，`computer-use` 技能正文、工具、路径与代码保持原样。
+- 离线桌面检查脚本适配 `0.3.0-rc.4`（条件解包 `@deepseek-ai/dsh-fs`、合成 `ctx.get`、`systemUpdates` 闭包等价比对及真实归档 Creator 人设与 CUA 提示段回归）。
+
+- Installation no longer gates on the DSH version. Settings prefer `remote.models.catalog()` and fall back to `remote.session.modelCatalog()` when available. Manual model IDs remain usable without a catalog.
+- Precisely neutralizes the 0.3 stock Creator preset persona sentence while preserving the model name and user or deployment custom personas.
+- Strongly anchors and precisely neutralizes two fixed `DSH` phrases in the default CUA system prompt section (`computer-use:dsh-cua`) enabled since `0.3.0-rc.2`; never replaces `DSH` generically, leaving `computer-use` skill bodies, tools, paths, and code unchanged.
+- Adapts the offline desktop verification script to `0.3.0-rc.4` (conditional extraction of `@deepseek-ai/dsh-fs`, synthetic `ctx.get`, `systemUpdates` closure equivalence comparison, and Creator persona and CUA prompt regressions against the real archive).
+
 ## 0.1.6
 
 - 修复 AgentLoop 的 `system-reminder` 运行上下文未被去标识的问题；按完整来源正文对齐，适应首次、替换和后续标题变化，保留转义及其他上下文。

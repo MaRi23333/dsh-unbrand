@@ -1,6 +1,6 @@
 # 发布候选验证
 
-DSH Desktop 最低版本为 `0.2.2-rc.1`，不设上限。本项目无需编译，运行文件直接进入包。
+宿主兼容性根据实际接口判断。当前版本针对 DSH Desktop `0.3.0-rc.4` 完成离线验证，设置页检查同时覆盖新版模型目录、旧接口回退及目录缺失时的手动输入路径。本项目无需编译，运行文件直接进入包。
 
 CI 运行测试和打包检查。正式 GitHub Release 发布后，publish.yml 校验 annotated 标签、包名、版本和内容，再通过 npm Trusted Publishing 自动发布并生成 provenance；预发布与已存在版本不发布。Release 附件与 npm 均来自同一审核标签。启用前需由包所有者为本仓库的 publish.yml 绑定 Trusted Publisher，无需配置长期 npm 令牌。
 

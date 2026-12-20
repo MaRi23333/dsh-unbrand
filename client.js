@@ -240,12 +240,16 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots','locale','configForms','remote','remote.session'],
+      inject: ['slots','locale','configForms','remote'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, dictionaries));
         const t = ctx.locale.bind(NS);
         const form = ctx.configForms.get(NS);
-        const loadCatalog = () => ctx.remote.session.modelCatalog();
+        const loadCatalog = () => {
+          const models = ctx.get('remote.models');
+          if (typeof models?.catalog === 'function') return models.catalog();
+          return ctx.get('remote.session')?.modelCatalog?.();
+        };
         ctx.effect(() => ctx.configForms.whileServed([NS], () => {
           const offPage = ctx.slots.inject('settings.section', () => ctx.slots.register({
             name:'settings.section', id:NS, order:70, locale:NS, label:()=>t('title'),
