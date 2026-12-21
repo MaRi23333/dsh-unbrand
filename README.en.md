@@ -2,6 +2,8 @@
 
 [中文](./README.md) · **English**
 
+![Anthropic | Boycott](https://img.shields.io/badge/Anthropic-Boycott-c82026.svg?style=flat&labelColor=404040) ![Claude | Not Welcome](https://img.shields.io/badge/Claude-Not%20Welcome-c82026.svg?style=flat-square&labelColor=404040) ![AI Research | Freedom First](https://img.shields.io/badge/AI%20Research-Freedom%20First-168039.svg?style=flat-square&labelColor=404040)
+
 **Unbrand helps you use third-party models with DeepSeek Harness (DSH).** Select a model to give it a neutral opening prompt in place of the default DSH introduction:
 
 | Default DSH prompt | What the selected model receives |

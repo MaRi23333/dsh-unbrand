@@ -2,6 +2,8 @@
 
 **中文** · [English](./README.en.md)
 
+![Anthropic | Boycott](https://img.shields.io/badge/Anthropic-Boycott-c82026.svg?style=flat&labelColor=404040) ![Claude | Not Welcome](https://img.shields.io/badge/Claude-Not%20Welcome-c82026.svg?style=flat-square&labelColor=404040) ![AI Research | Freedom First](https://img.shields.io/badge/AI%20Research-Freedom%20First-168039.svg?style=flat-square&labelColor=404040)
+
 **隐标有助于在 DeepSeek Harness（DSH）里接入第三方模型。** 勾选一个模型，就能把 DSH 发给它的默认启动词换成一句通用提示：
 
 | DSH 默认启动词 | 选中的模型收到的启动词 |
